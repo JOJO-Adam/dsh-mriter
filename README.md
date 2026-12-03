@@ -1,14 +1,27 @@
-# dsh-mriter
+# @jojonadam/dsh-mriter · DSH 插件
 
 > **一句话生成一首歌，不是创作，是抽奖。**
 >
-> Mriter 是人类深度参与的 AI 音乐制作工具：AI 给材料和可核对的事实，词、判断、决定始终在你。
+> Mriter 是人类深度参与的 AI 音乐制作工具：AI 给可编辑的编曲草稿与可核对的事实，词、判断、决定始终在你。
 
-**Mriter for DeepSeek Harness** —— 两个工具：歌词结构诊断、和弦走向稀有度。
-引擎确定性运行，同样的输入永远同样的输出；每条结论标出处（实测 / 文献 / 工艺经验 / 未验）。
+把 Mriter 引擎接进 DSH：**8 个工具**——风格库、声源面板、算法歌词、风格推荐、歌词体检、完整编曲（6 轨 MIDI/GP8），外加早期的创作方向报告与和弦稀有度查询。
+本地运行、零网络请求，**词与音频不出本机**。
 
-- 官网：<https://mriter.com>
+- 官网 / 注册：<https://mriter.com>（注册即用网页版，33 种风格，词不上传）
 - npm：`@jojonadam/dsh-mriter`
+
+## 工具
+
+| 工具 | 作用 |
+|---|---|
+| `mriter_styles` | 33 种风格 id（style 参数唯一合法来源） |
+| `mriter_sources` | 某风格的席位声源面板（原声/合成器、切换代价） |
+| `mriter_random` | Roll 算法歌词（无语义层，需人工改） |
+| `mriter_suggest` | 按词的句长/押韵给风格候选 |
+| `mriter_diagnose` | 歌词体检（韵脚/套话/句长落差/助词密度） |
+| `mriter_compose` | 完整编曲 → `.mid` + `.gp8`，支持 `scope` 局部重 Roll |
+| `mriter_advice` | 歌词 → 创作方向八节报告（早期工具） |
+| `mriter_progression` | 和弦走向在 1029 首中文流行语料里的稀有度 |
 
 ## 安装
 
@@ -16,24 +29,16 @@
 dsh plugin --profile desktop add @jojonadam/dsh-mriter
 ```
 
-装完重启 DSH，工具列表里出现两个：
+包内自带 `darwin-arm64` 二进制（`mriter` + `mriter-mcp`），**不需要 Python**。
+其他平台：插件会用 `npx -y @jojonadam/mriter-mcp` 兜底；也可设 `MRITER_MCP_BIN` / `MRITER_BIN` 指向自己的二进制。
 
-| 工具 | 做什么 |
-|---|---|
-| `mriter_advice` | 歌词 → 八节报告（结构、断点、作曲方向、和声稀有度、风格、词堆、编曲、盲区） |
-| `mriter_progression` | 和弦走向 → 在 1029 首中文流行语料里的稀有度与分位 |
+## 契约（别自己发明）
 
-## 我们不做的事
+- `style` 只能来自 `mriter_styles`
+- `bars` 仅无词时生效，最小 64、按 8 吸附
+- 重 Roll 用 `scope={seg,track,nonce}`，段名来自 `sections[].name`
+- 同 `seed` 同参数 = 同产物；`fp_exact` 变了才说明真改了
 
-- **不一句话生成整首**。它给方向与材料，成品由你写。
-- **不评价作品好坏**。「俗」是分布事实，不是判决——判断权在作者。
-- **不联网**。引擎纯本地，零依赖，零请求。
+## 隐私
 
-## 这个仓库里没有的东西
-
-- 引擎源码与判据细节
-- 基准用的曲目数据（和弦谱与歌词摘录有版权，不在此仓）
-
-## 许可
-
-UNLICENSED（保留所有权利）。源码公开是为了让用户能审阅它做了什么，不构成再分发或商用授权。
+词与音频不出设备；插件零上报。服务端（网页版）只收两个指纹做查重，不收词与音频。

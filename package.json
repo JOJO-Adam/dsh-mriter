@@ -1,6 +1,6 @@
 {
   "name": "@jojonadam/dsh-mriter",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
   "main": "index.js",
   "files": [
@@ -14,7 +14,7 @@
       "patch": "./cordis.patch.yml"
     }
   },
-  "description": "Mriter for DSH：人类深度参与的 AI 音乐制作。反对话生成——AI 给材料和可核对的事实（1029 首语料的和弦稀有度、结构断点），词与判断留给你。本地引擎，零网络。",
+  "description": "Mriter for DSH：编曲与歌词诊断。8 个工具——33 风格库、声源面板、算法歌词、风格推荐、歌词体检、6 轨编曲（MIDI/GP8，按 seed 复现、支持局部重 Roll）。本地运行、零网络；词与音频不出本机。",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -30,5 +30,12 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/JOJO-Adam/dsh-mriter.git"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.2.0-alpha.1"
+  },
+  "engines": {
+    "dsh": ">=0.2.3-alpha.2",
+    "node": ">=20"
   }
 }

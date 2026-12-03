@@ -166,6 +166,146 @@ const progressionTool = {
   },
 };
 
+
+// ---------- MCP 桥（六工具） ----------
+const MCP_CANDIDATES = [
+  process.env.MRITER_MCP_BIN,
+  join(HERE, "bin", PLATFORM, "mriter-mcp"),
+  join(HERE, "bin", "mriter-mcp"),
+].filter(Boolean);
+
+function resolveMcp() {
+  for (const p of MCP_CANDIDATES) {
+    if (p && existsSync(p)) return { cmd: p, base: [] };
+  }
+  return { cmd: "npx", base: ["-y", "@jojonadam/mriter-mcp"] };
+}
+
+async function mcpCall(tool, args, opts = {}) {
+  const m = resolveMcp();
+  const argv = [...m.base, "call", tool, JSON.stringify(args || {})];
+  if (opts.outDir) argv.push("--out-dir", opts.outDir);
+  const r = await run(m.cmd, argv, { timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
+  if (r.code !== 0) {
+    throw new Error(`mriter-mcp ${tool} 失败（退出码 ${r.code}）：${(r.stderr || r.stdout || "").trim().slice(0, 800)}`);
+  }
+  const raw = (r.stdout || "").trim();
+  try { return JSON.parse(raw); } catch { return { raw }; }
+}
+
+function jsonTool(name, description, parameters, fn) {
+  return {
+    name,
+    description,
+    parameters,
+    output: {
+      schema: { type: "object", additionalProperties: true,
+        properties: { text: { type: "string" } }, required: ["text"] },
+      render: (_a, v) => [{ type: "text", text: String((v && v.text) || "") }],
+    },
+    async execute(args) { return fn(args || {}); },
+  };
+}
+
+const stylesTool = jsonTool(
+  "mriter_styles",
+  "列出 Mriter 全部 33 种编曲风格（id/中文名/家族/默认）。**style 参数唯一合法来源**：先调它拿 id，不要猜风格名。",
+  { type: "object", properties: {} },
+  async () => {
+    const j = await mcpCall("mriter_styles");
+    const lines = (j.styles || []).map((s) => `${s[0]} · ${s[1]} · ${s[3] || ""}`).join("\n");
+    return { text: `Mriter 风格（${(j.styles || []).length} 个）：\n${lines}\n\n默认：psy_electro`, styles: j.styles };
+  },
+);
+
+const sourcesTool = jsonTool(
+  "mriter_sources",
+  "查某风格的声源面板：每个席位的原声/合成器选项、默认声源与切换代价。切声源只改音色程序号，不改音符。",
+  { type: "object", properties: {
+      style: { type: "string", description: "风格 id（见 mriter_styles）" },
+      tier: { type: "string", enum: ["free", "base", "pro"], description: "许可档；不传即最高档" } } },
+  async (a) => {
+    const j = await mcpCall("mriter_sources", { style: a.style || "pop_rock", tier: a.tier });
+    return { text: JSON.stringify(j, null, 2), data: j };
+  },
+);
+
+const randomTool = jsonTool(
+  "mriter_random",
+  "Roll 一首算法歌词（模板+词库+押韵/句长约束，按风格定行长）。**没有语义层**，可能逻辑不通——必须提示用户人工修改后再用。",
+  { type: "object", properties: {
+      style: { type: "string", description: "风格 id" },
+      bpm: { type: "integer", description: "速度（影响行长）" },
+      lang: { type: "string", enum: ["zh", "en"], description: "返回语言，默认 zh" } } },
+  async (a) => {
+    const j = await mcpCall("mriter_random", { style: a.style || "pop_rock", bpm: a.bpm, lang: a.lang });
+    return { text: JSON.stringify(j, null, 2), data: j };
+  },
+);
+
+const suggestTool = jsonTool(
+  "mriter_suggest",
+  "给定歌词，按句长/押韵/重复率等信号给风格候选排名（带理由）。拿到候选后再用 mriter_compose 编曲。",
+  { type: "object", properties: {
+      lyrics: { type: "string", description: "歌词全文，逐行" },
+      lang: { type: "string", enum: ["zh", "en"], description: "返回语言，默认 zh" } },
+    required: ["lyrics"] },
+  async (a) => {
+    if (!a.lyrics) throw new Error("lyrics 不能为空");
+    const j = await mcpCall("mriter_suggest", { lyrics: a.lyrics, lang: a.lang });
+    const top = (j.candidates || []).slice(0, 5).map((c) => `${c[0]}（分 ${c[1]}${c[2] && c[2].length ? "；" + c[2].join("；") : ""}）`).join("\n");
+    return { text: `风格候选：\n${top}`, candidates: j.candidates, signals: j.signals };
+  },
+);
+
+const diagnoseTool = jsonTool(
+  "mriter_diagnose",
+  "歌词体检：韵脚、套话、句长落差、助词/副词密度等问题清单（只建议不改词，每条带 issue/fix/why）。有词时先跑它再编曲。",
+  { type: "object", properties: {
+      lyrics: { type: "string", description: "歌词全文，逐行" },
+      lang: { type: "string", enum: ["zh", "en"], description: "返回语言，默认 zh" } },
+    required: ["lyrics"] },
+  async (a) => {
+    if (!a.lyrics) throw new Error("lyrics 不能为空");
+    const j = await mcpCall("mriter_diagnose", { lyrics: a.lyrics, lang: a.lang });
+    const items = (j.suggestions || []).map((x) => `- L${x.line} [${x.kind}] ${x.issue} → ${x.fix}（${x.why || ""}）`).join("\n");
+    return { text: items || JSON.stringify(j, null, 2), data: j };
+  },
+);
+
+const composeTool = jsonTool(
+  "mriter_compose",
+  "完整编曲：把歌词/风格/参数编成多轨曲，本地写出 .mid 与 .gp8（路径在返回的 files），并返回段落坐标 sections。" +
+  "重 Roll 用 scope={seg,track,nonce}，段名取自 sections[].name。产物是编曲草稿，不是成品歌。",
+  { type: "object", properties: {
+      lyrics: { type: "string", description: "歌词全文，[Verse]/[Chorus]/[Bridge] 标记曲式；留空 = 无词 club 编排" },
+      style: { type: "string", description: "风格 id（见 mriter_styles）" },
+      tonic: { type: "string", description: "主音，默认 C" },
+      bpm: { type: "integer" },
+      title: { type: "string" },
+      voice: { type: "string", enum: ["male", "female"] },
+      variation: { type: "integer" },
+      tier: { type: "string", enum: ["free", "base", "pro"] },
+      seed: { type: "integer" },
+      scope: { type: "object", description: "重 Roll 范围 {seg, track, nonce}" },
+      include_tracks: { type: "boolean", description: "是否返回完整音符（默认 false，省流量）" },
+      include_prompts: { type: "boolean", description: "是否返回四家平台提示词（默认 false）" } } },
+  async (a) => {
+    const dir = mkdtempSync(join(tmpdir(), "mriter-"));
+    const j = await mcpCall("mriter_compose", { ...a, include_tracks: a.include_tracks === true, include_prompts: a.include_prompts === true }, { outDir: dir });
+    const f = j.files || {};
+    const files = Object.entries(f).map(([k, v]) => `${k.toUpperCase()}: ${v.path}（${v.bytes} B）`).join("\n") || dir;
+    const secs = (j.sections || []).map((s) => `${s.name}[${s.bars[0]}-${s.bars[1]}]`).join(" ");
+    return {
+      text: `编曲完成：\n${files}\n\n段落：${secs}\n${j.bars_note ? "\n" + j.bars_note : ""}\n` +
+        `\n（这是可继续编辑的草稿；想在线试、或换风格/音色，去 mriter.com 注册即可用网页版。）`,
+      files: j.files, sections: j.sections, fp_exact: j.fp_exact, outDir: dir,
+    };
+  },
+);
+
+const MCP_TOOLS = [stylesTool, sourcesTool, randomTool, suggestTool, diagnoseTool, composeTool];
+
 function apply(ctx) {
   const tools = ctx.get("tools");
   if (tools === undefined) throw new Error("dsh-mriter 需要 tools 服务");
@@ -175,6 +315,9 @@ function apply(ctx) {
   if (tools.get(progressionTool.name) === undefined) {
     ctx.effect(() => tools.register(progressionTool));
   }
+  for (const t of MCP_TOOLS) {
+    if (tools.get(t.name) === undefined) ctx.effect(() => tools.register(t));
+  }
 }
 
-export { apply, inject, name, tool, progressionTool, advice, resolveEngine };
+export { apply, inject, name, tool, progressionTool, advice, resolveEngine, MCP_TOOLS, mcpCall, resolveMcp };
