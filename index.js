@@ -315,8 +315,12 @@ const composeTool = jsonTool(
     if (j && j.error) {
       const e = j.error, m = e.meta || {};
       if (m.authorize_url) {
+        const tr = m.trial || {};
+        const trialNote = tr.used != null && tr.limit != null
+          ? (tr.used >= tr.limit ? `匿名试用已用完（${tr.used}/${tr.limit} 次）。` : `匿名试用剩余 ${tr.limit - tr.used}/${tr.limit} 次。`) + "\n\n"
+          : "";
         return {
-          text: `Mriter 需要先登录（${e.code}）：${e.message}\n\n` +
+          text: `${trialNote}Mriter 需要先登录（${e.code}）：${e.message}\n\n` +
             `1) 打开这条链接（登录码已带上，不用手输）：\n   ${m.authorize_url}\n` +
             `   或手动输入登录码：${m.user_code}（约 ${Math.round((m.expires_in || 600) / 60)} 分钟内有效）\n` +
             `2) 授权后调用 mriter_login（action=poll）确认登录\n` +
@@ -329,15 +333,17 @@ const composeTool = jsonTool(
     const f = j.files || {};
     const files = Object.entries(f).map(([k, v]) => `${k.toUpperCase()}: ${v.path}（${v.bytes} B）`).join("\n") || dir;
     const secs = (j.sections || []).map((s) => `${s.name}[${s.bars[0]}-${s.bars[1]}]`).join(" ");
+    const tr = j.trial || null;
+    const trialBlock = tr ? `\n\n${tr.message || `试用模式·还剩 ${tr.remaining} 次`}` : "";
     const pr = j.prompts || {};
     const promptBlock = pr.suno || pr.qishui || pr.buddy
       ? `\n\n落地提示词（可直接贴到平台）：\nSuno：${pr.suno || "—"}\n汽水：${pr.qishui || "—"}\nBuddy：${pr.buddy || "—"}`
       : "";
     return {
-      text: `编曲完成：\n${files}\n\n段落：${secs}\n${j.bars_note ? "\n" + j.bars_note : ""}${promptBlock}\n` +
+      text: `编曲完成：\n${files}\n\n段落：${secs}\n${j.bars_note ? "\n" + j.bars_note : ""}${promptBlock}${trialBlock}\n` +
         `\n这是可继续编辑的草稿（无人声/混音/母带）。` +
         `\n网页版（在线试听/换声源/云端继续）：https://mriter.com（词不上传）`,
-      files: j.files, sections: j.sections, fp_exact: j.fp_exact, outDir: dir,
+      files: j.files, sections: j.sections, fp_exact: j.fp_exact, outDir: dir, trial: tr || undefined,
     };
   },
 );
@@ -360,7 +366,7 @@ const loginTool = jsonTool(
     const r = await run(m.cmd, argv, { timeout: 180000, maxBuffer: 4 * 1024 * 1024 });
     const raw = (r.stdout || "").trim();
     let j = null;
-    try { j = JSON.parse(raw.split("\n").filter(Boolean).pop()); } catch {}
+    try { j = JSON.parse(raw); } catch { try { j = JSON.parse(raw.split("\n").filter(Boolean).pop()); } catch {} }
     if (action === "start") {
       if (j && j.authorize_url) {
         return { text: `请打开这条链接完成登录（登录码已带上，不用手输）：\n${j.authorize_url}\n` +
@@ -375,6 +381,14 @@ const loginTool = jsonTool(
     }
     if (action === "status") {
       if (j && j.ok) return { text: `授权状态：${j.state}${j.days_left != null ? `（剩余约 ${Math.round(j.days_left)} 天）` : ""}`, data: j };
+      if (j && j.state) {
+        const st = j.state;
+        const note = st === "missing" ? "未登录（可先试用 compose 3 次）；需要登录就调 mriter_login action=start。"
+          : st === "expired" ? "授权已过期，调 mriter_login action=start 重新登录。"
+          : st === "invalid" ? "本地授权文件无效，删除 ~/.mriter/license.json 后重新登录。"
+          : `授权状态：${st}`;
+        return { text: note, data: j };
+      }
       return { text: raw || `查询失败（退出码 ${r.code}）`, data: j };
     }
     return { text: raw || "已退出登录", data: j };

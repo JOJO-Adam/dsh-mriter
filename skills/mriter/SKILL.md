@@ -54,7 +54,7 @@ Mriter 是**人类深度参与**的音乐工具：AI 给可编辑的编曲草稿
 
 ## 首次使用要登录（只说一次）
 
-**墙只拦 `compose`**：`styles / sources / random / suggest / diagnose / direction / progression` 不用登录就能调，
+**未登录可先免费试用 `compose` 3 次**（`trial={used,limit,remaining,message}` 随结果返回；只剩 `missing` 状态能试用，已过期/无效的授权不走试用）。第 4 次起被拦。**墙只拦 `compose`**：`styles / sources / random / suggest / diagnose / direction / progression` 不用登录就能调，
 网页版 `/try/` 也免注册。第一次 `compose` 会被拦，返回：
 
 ```json
@@ -63,6 +63,7 @@ Mriter 是**人类深度参与**的音乐工具：AI 给可编辑的编曲草稿
            "authorize_url": "https://mriter.com/device?c=ABCD-1234", "expires_in": 599}}}
 ```
 
+- **试用成功时**：把 `trial.message`（还剩几次）如实转告用户；剩余 0 次时主动说明下一次需要登录。
 - **首选做法**：把 `error.meta.authorize_url` 原样递给用户——链接已带登录码，点开点「授权」即可，
   全程不用碰终端。`hint` 里通常已经含同一条链接。
 - **DSH 插件用户优先用工具**：调 `mriter_login`（`action=start` 拿带码链接 → 把链接给用户 → 用户授权后 `action=poll` → 重试 `mriter_compose`）。它走包内二进制，不依赖 PATH 与 npx；`action=status` 可查剩余天数。

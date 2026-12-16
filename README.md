@@ -25,6 +25,8 @@
 
 3. 之后直接让 agent 出歌，不再需要联网。
 
+**未登录可先试用 `mriter_compose` 3 次**（结果里的 `trial` 字段会显示剩余次数）；第 4 次起被拦，走下方登录。
+
 只拦 `mriter_compose`：`mriter_styles` / `mriter_sources` / `mriter_random` /
 `mriter_suggest` / `mriter_diagnose` 不用登录就能用，网页版 `/try/` 也免注册。
 
@@ -133,3 +135,5 @@ dsh plugin --profile desktop add @jojonadam/dsh-mriter
 | 0.3.11 | 没有待完成登录时 `login --poll` 返回 JSON 而不是 traceback |
 | 0.3.12 | 技能按 0.3.11 行为重写；二进制重打 |
 | 0.3.13 | DSH 侧补齐：`mriter_login` 工具（走包内二进制）、compose 补 `lang/include_files/split_midi` 参数、`include_prompts` 尊重默认并展示落地提示词、授权失败直接给 `authorize_url` 与登录步骤 |
+| 0.3.14 | 用新 engine.zip 重打二进制（`split_midi` 生效） |
+| 0.3.15 | 跟进 MCP 0.1.9：未登录试用 3 次——结果里展示 `trial` 剩余次数，试用耗尽时明确告知并引导登录；`mriter_login status` 正确识别未登录/过期/无效 |
