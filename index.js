@@ -8,7 +8,7 @@
  * 退出码 3 表示题材未判定：不猜，把可选题材原样返回，让 Agent 去问用户。
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,8 +84,10 @@ async function advice({ lyrics, theme, share }) {
 }
 
 const tool = {
-  name: "mriter_advice",
+  name: "mriter_direction",
   description:
+    "【只出文字方向，不产生任何文件】给定歌词返回八节创作方向报告（结构、断点、作曲方向、和声稀有度、风格卡、词堆、盲区）。" +
+    "如果需要可听的产物（MIDI/GP8），必须改用 mriter_compose，不要用本工具。原始描述：" +
     "音乐创作助手：给定一段歌词，返回一份八节报告——结构扫描、结构性断点、作曲方向（音域/音符预算/长音落点/动机）、" +
     "和声走向候选（带真实语料稀有度，1029 首中文流行）、风格卡（草稿态，逐条标出处）、词堆、编曲提示、盲区。" +
     "用于用户从零开始写歌、卡住时找方向、检查词的韵与格律。**只给方向与材料，不产出完整词曲**。" +
@@ -214,7 +216,8 @@ const stylesTool = jsonTool(
   async () => {
     const j = await mcpCall("mriter_styles");
     const lines = (j.styles || []).map((s) => `${s[0]} · ${s[1]} · ${s[3] || ""}`).join("\n");
-    return { text: `Mriter 风格（${(j.styles || []).length} 个）：\n${lines}\n\n默认：psy_electro`, styles: j.styles };
+    return { text: `Mriter 风格（${(j.styles || []).length} 个）：\n${lines}\n\n默认：psy_electro\n\n` +
+      `网页版（注册即用 · 33 风格 · 词不上传）：https://mriter.com`, styles: j.styles };
   },
 );
 
@@ -276,7 +279,10 @@ const diagnoseTool = jsonTool(
 const composeTool = jsonTool(
   "mriter_compose",
   "完整编曲：把歌词/风格/参数编成多轨曲，本地写出 .mid 与 .gp8（路径在返回的 files），并返回段落坐标 sections。" +
-  "重 Roll 用 scope={seg,track,nonce}，段名取自 sections[].name。产物是编曲草稿，不是成品歌。",
+  "重 Roll 用 scope={seg,track,nonce}，段名取自 sections[].name（仅乐队编制可用；" +
+  "电子系的 drums/bass/rhythm/lead 由合成器层生成，不支持局部重 Roll，vocal 可用）。" +
+  "variation 改和声与旋律但鼓律动不变；bpm 只改速度与密度，不改音符音高。" +
+  "产物是编曲草稿，不是成品歌。",
   { type: "object", properties: {
       lyrics: { type: "string", description: "歌词全文，[Verse]/[Chorus]/[Bridge] 标记曲式；留空 = 无词 club 编排" },
       style: { type: "string", description: "风格 id（见 mriter_styles）" },
@@ -287,24 +293,136 @@ const composeTool = jsonTool(
       variation: { type: "integer" },
       tier: { type: "string", enum: ["free", "base", "pro"] },
       seed: { type: "integer" },
-      scope: { type: "object", description: "重 Roll 范围 {seg, track, nonce}" },
+      scope: { type: "object", description: "重 Roll 范围 {seg, track, nonce}；仅乐队席位可用（电子系仅 vocal）" },
+      out_dir: { type: "string", description: "文件输出目录；不传则落 ~/.cache/dsh-mriter/out" },
+      lang: { type: "string", enum: ["zh", "en"], description: "返回文案语言，默认 zh" },
+      include_files: { type: "string", enum: ["paths", "b64", "none"], description: "文件回传方式：paths 写盘返路径（默认）/ b64 内联 / none 不导出" },
+      split_midi: { type: "boolean", description: "同时输出 DAW 分轨包（一轨一 .mid，落 out_dir/split/）；单文件导入会被并轨的 DAW 用这个" },
+      bars: { type: "integer", description: "总小节（仅无词 club 曲式）：最小 64、按 8 的倍数吸附" },
+      sources: { type: "object", description: "声源覆盖 {席位: 声源}，只改音色不改音符" },
+      lineup: { type: "object", description: "编制 {max_tracks, instruments}；不传按风格自动配" },
+      riff: { type: "object", description: "Riff 循环种子 {degrees, loop_bars, tracks, positions}" },
       include_tracks: { type: "boolean", description: "是否返回完整音符（默认 false，省流量）" },
       include_prompts: { type: "boolean", description: "是否返回四家平台提示词（默认 false）" } } },
   async (a) => {
-    const dir = mkdtempSync(join(tmpdir(), "mriter-"));
-    const j = await mcpCall("mriter_compose", { ...a, include_tracks: a.include_tracks === true, include_prompts: a.include_prompts === true }, { outDir: dir });
+    // 2026-12-03 DSH 反馈：原来每次 compose 都 mkdtemp，成功一次留一个 ~46KB 目录。
+    // 改成固定输出目录（覆盖上一版草稿）：临时文件不再增殖，返回给 Agent 的路径依然可用。
+    const dir = a.out_dir || join(homedir(), ".cache", "dsh-mriter", "out");
+    const callArgs = { ...a };
+    if (callArgs.include_tracks === undefined) callArgs.include_tracks = false;
+    if (callArgs.include_prompts === undefined) callArgs.include_prompts = true;
+    const j = await mcpCall("mriter_compose", callArgs, { outDir: dir });
+    if (j && j.error) {
+      const e = j.error, m = e.meta || {};
+      if (m.authorize_url) {
+        return {
+          text: `Mriter 需要先登录（${e.code}）：${e.message}\n\n` +
+            `1) 打开这条链接（登录码已带上，不用手输）：\n   ${m.authorize_url}\n` +
+            `   或手动输入登录码：${m.user_code}（约 ${Math.round((m.expires_in || 600) / 60)} 分钟内有效）\n` +
+            `2) 授权后调用 mriter_login（action=poll）确认登录\n` +
+            `3) 然后重试 mriter_compose`,
+          error: e,
+        };
+      }
+      return { text: `mriter 拒绝调用：${e.code} — ${e.message}\n建议：${e.hint || ""}`, error: e };
+    }
     const f = j.files || {};
     const files = Object.entries(f).map(([k, v]) => `${k.toUpperCase()}: ${v.path}（${v.bytes} B）`).join("\n") || dir;
     const secs = (j.sections || []).map((s) => `${s.name}[${s.bars[0]}-${s.bars[1]}]`).join(" ");
+    const pr = j.prompts || {};
+    const promptBlock = pr.suno || pr.qishui || pr.buddy
+      ? `\n\n落地提示词（可直接贴到平台）：\nSuno：${pr.suno || "—"}\n汽水：${pr.qishui || "—"}\nBuddy：${pr.buddy || "—"}`
+      : "";
     return {
-      text: `编曲完成：\n${files}\n\n段落：${secs}\n${j.bars_note ? "\n" + j.bars_note : ""}\n` +
-        `\n（这是可继续编辑的草稿；想在线试、或换风格/音色，去 mriter.com 注册即可用网页版。）`,
+      text: `编曲完成：\n${files}\n\n段落：${secs}\n${j.bars_note ? "\n" + j.bars_note : ""}${promptBlock}\n` +
+        `\n这是可继续编辑的草稿（无人声/混音/母带）。` +
+        `\n网页版（在线试听/换声源/云端继续）：https://mriter.com（词不上传）`,
       files: j.files, sections: j.sections, fp_exact: j.fp_exact, outDir: dir,
     };
   },
 );
 
-const MCP_TOOLS = [stylesTool, sourcesTool, randomTool, suggestTool, diagnoseTool, composeTool];
+const loginTool = jsonTool(
+  "mriter_login",
+  "Mriter 登录（设备码，90 天有效）：action=start 拿带登录码的链接；action=poll 等用户授权完成；action=status 查授权状态；action=logout 退出。首次 mriter_compose 返回 license_required 时用：先 start 把链接给用户，用户授权后 poll，再重试 compose。",
+  { type: "object", properties: {
+      action: { type: "string", enum: ["start", "poll", "status", "logout"], description: "默认 start" },
+      wait: { type: "integer", description: "poll 最多等待秒数，默认 60" } },
+    required: ["action"] },
+  async (a) => {
+    const m = resolveMcp();
+    const action = a.action || "start";
+    let argv;
+    if (action === "start") argv = [...m.base, "login", "--start", "--json"];
+    else if (action === "poll") argv = [...m.base, "login", "--poll", "--json", "--wait", String(a.wait || 60)];
+    else if (action === "status") argv = [...m.base, "license", "--json"];
+    else argv = [...m.base, "logout"];
+    const r = await run(m.cmd, argv, { timeout: 180000, maxBuffer: 4 * 1024 * 1024 });
+    const raw = (r.stdout || "").trim();
+    let j = null;
+    try { j = JSON.parse(raw.split("\n").filter(Boolean).pop()); } catch {}
+    if (action === "start") {
+      if (j && j.authorize_url) {
+        return { text: `请打开这条链接完成登录（登录码已带上，不用手输）：\n${j.authorize_url}\n` +
+          `或手动输入登录码：${j.user_code}（约 ${Math.round((j.expires_in || 600) / 60)} 分钟内有效）\n\n` +
+          `授权后叫我调 mriter_login action=poll 确认，再重试编曲。`, data: j };
+      }
+      return { text: raw || `生成登录链接失败（退出码 ${r.code}）${r.stderr ? "：" + r.stderr : ""}`, data: j };
+    }
+    if (action === "poll") {
+      if (j && j.ok) return { text: "登录成功。现在可以重试 mriter_compose 了。", data: j };
+      return { text: `登录尚未完成：${(j && (j.status || j.message)) || raw || "（无返回）"}\n用户授权后再调一次 mriter_login action=poll。`, data: j };
+    }
+    if (action === "status") {
+      if (j && j.ok) return { text: `授权状态：${j.state}${j.days_left != null ? `（剩余约 ${Math.round(j.days_left)} 天）` : ""}`, data: j };
+      return { text: raw || `查询失败（退出码 ${r.code}）`, data: j };
+    }
+    return { text: raw || "已退出登录", data: j };
+  },
+);
+
+const MCP_TOOLS = [stylesTool, sourcesTool, randomTool, suggestTool, diagnoseTool, composeTool, loginTool];
+
+
+
+// ---------- 内置技能（让 agent 知道"要产物就 compose"） ----------
+const SKILLS_DIR = join(HERE, "skills");
+
+function parseFrontmatter(text) {
+  if (!text.startsWith("---")) return { data: {}, body: text };
+  const end = text.indexOf("\n---", 3);
+  if (end === -1) return { data: {}, body: text };
+  const raw = text.slice(3, end).trim();
+  const body = text.slice(end + 4).replace(/^\r?\n/, "");
+  const data = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const m = /^([A-Za-z][\w-]*):\s*(.*)$/.exec(line);
+    if (!m) continue;
+    let v = m[2].trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    data[m[1]] = v;
+  }
+  return { data, body };
+}
+
+function skillDirs() {
+  try { return readdirSync(SKILLS_DIR, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(SKILLS_DIR, e.name)); }
+  catch { return []; }
+}
+
+function readSkill(dir) {
+  const locator = join(dir, "SKILL.md");
+  const { data, body } = parseFrontmatter(readFileSync(locator, "utf8"));
+  return { candidate: { name: data.name || dir.split("/").pop(), description: data.description || "",
+    invocation: { modelInvocable: true, userInvocable: true }, provider: "jojo-adam-mriter",
+    source: "bundled", resourceBase: { kind: "directory", path: dir }, rank: 600, locator }, content: body };
+}
+
+const skillProvider = {
+  name: "jojo-adam-mriter",
+  async list() { return skillDirs().map((d) => readSkill(d).candidate); },
+  async get(c) { const l = readSkill(dirname(c.locator)); return { ...l.candidate, content: l.content }; },
+};
 
 function apply(ctx) {
   const tools = ctx.get("tools");
@@ -312,6 +430,18 @@ function apply(ctx) {
   if (tools.get(tool.name) === undefined) {
     ctx.effect(() => tools.register(tool));
   }
+  // 0.3.3 把 mriter_advice 改名 mriter_direction；旧会话/旧技能不能一夜失效。
+  // 保留一个版本的别名（同一实现），下一版再撤。
+  const adviceAlias = { ...tool, name: "mriter_advice",
+    description: "[旧名别名，下版移除] " + tool.description };
+  if (tools.get("mriter_advice") === undefined) {
+    ctx.effect(() => tools.register(adviceAlias));
+  }
+  ctx.inject(["skills"], (c) => {
+    if (typeof c.skills?.registerProvider === "function") {
+      c.effect(() => c.skills.registerProvider(() => skillProvider));
+    }
+  });
   if (tools.get(progressionTool.name) === undefined) {
     ctx.effect(() => tools.register(progressionTool));
   }
