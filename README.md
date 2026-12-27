@@ -64,8 +64,8 @@
 |---|---|
 | `lyrics` | 留空 = 无词 club 编排；有词 = 按歌词分段 |
 | `style` / `tonic` | 风格 id（取自 `mriter_styles`）/ 主音 |
-| `bpm` | **只改速度，不改音符**：同参数下 88 与 136 的逐轨音符完全相同 |
-| `variation` | 「再来一版」：换和声池与旋律线，**鼓组律动不变** |
+| `bpm` | 按风格分叉：电子系只改速度/密度；乐队系会改动音符（thrash 88→136 主音 64→44，鼓/贝斯/吉他不变） |
+| `variation` | 按风格分叉：电子系动和声/旋律、鼓律动不变；乐队系鼓会变、其余声部音符数不变 |
 | `seed` | 同 seed 同参数 = 同产物；`fp_exact` 变了才说明真改了 |
 | `scope` | 局部重 Roll `{seg,track,nonce}`，仅乐队席位；电子系（默认 `psy_electro`）仅 `vocal` 可用 |
 | `bars` | 仅无词时生效，最小 64、按 8 的倍数吸附 |
@@ -137,3 +137,4 @@ dsh plugin --profile desktop add @jojonadam/dsh-mriter
 | 0.3.13 | DSH 侧补齐：`mriter_login` 工具（走包内二进制）、compose 补 `lang/include_files/split_midi` 参数、`include_prompts` 尊重默认并展示落地提示词、授权失败直接给 `authorize_url` 与登录步骤 |
 | 0.3.14 | 用新 engine.zip 重打二进制（`split_midi` 生效） |
 | 0.3.15 | 跟进 MCP 0.1.9：未登录试用 3 次——结果里展示 `trial` 剩余次数，试用耗尽时明确告知并引导登录；`mriter_login status` 正确识别未登录/过期/无效 |
+| 0.3.16 | 适配 DSH 0.4.0：去掉 apply 里的 `ctx.tools.get()`（会抛 TOOL_REGISTRY_UNAVAILABLE），直接 `ctx.effect(() => ctx.tools.register(...))` |

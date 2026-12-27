@@ -281,7 +281,7 @@ const composeTool = jsonTool(
   "完整编曲：把歌词/风格/参数编成多轨曲，本地写出 .mid 与 .gp8（路径在返回的 files），并返回段落坐标 sections。" +
   "重 Roll 用 scope={seg,track,nonce}，段名取自 sections[].name（仅乐队编制可用；" +
   "电子系的 drums/bass/rhythm/lead 由合成器层生成，不支持局部重 Roll，vocal 可用）。" +
-  "variation 改和声与旋律但鼓律动不变；bpm 只改速度与密度，不改音符音高。" +
+  "variation 按风格分叉：电子系动和声/旋律、鼓律动不变；乐队系鼓会变、其余声部音符数不变。bpm 同样按风格分叉：电子系只改速度与密度，乐队系会改动音符（thrash 88→136 主音 64→44）。" +
   "产物是编曲草稿，不是成品歌。",
   { type: "object", properties: {
       lyrics: { type: "string", description: "歌词全文，[Verse]/[Chorus]/[Bridge] 标记曲式；留空 = 无词 club 编排" },
@@ -441,27 +441,22 @@ const skillProvider = {
 function apply(ctx) {
   const tools = ctx.get("tools");
   if (tools === undefined) throw new Error("dsh-mriter 需要 tools 服务");
-  if (tools.get(tool.name) === undefined) {
-    ctx.effect(() => tools.register(tool));
-  }
+  // DSH 0.4.0：ctx.tools.get() 需要「当前作用域已选中根工具注册表」，
+  // 插件 apply 阶段还没有（会抛 TOOL_REGISTRY_UNAVAILABLE）。注册改用 ctx.effect
+  // 管生命周期：dispose 时自动反注册，不需要再靠 get() 做重复检查。
+  ctx.effect(() => tools.register(tool));
   // 0.3.3 把 mriter_advice 改名 mriter_direction；旧会话/旧技能不能一夜失效。
   // 保留一个版本的别名（同一实现），下一版再撤。
   const adviceAlias = { ...tool, name: "mriter_advice",
     description: "[旧名别名，下版移除] " + tool.description };
-  if (tools.get("mriter_advice") === undefined) {
-    ctx.effect(() => tools.register(adviceAlias));
-  }
+  ctx.effect(() => tools.register(adviceAlias));
+  ctx.effect(() => tools.register(progressionTool));
+  for (const t of MCP_TOOLS) ctx.effect(() => tools.register(t));
   ctx.inject(["skills"], (c) => {
     if (typeof c.skills?.registerProvider === "function") {
       c.effect(() => c.skills.registerProvider(() => skillProvider));
     }
   });
-  if (tools.get(progressionTool.name) === undefined) {
-    ctx.effect(() => tools.register(progressionTool));
-  }
-  for (const t of MCP_TOOLS) {
-    if (tools.get(t.name) === undefined) ctx.effect(() => tools.register(t));
-  }
 }
 
 export { apply, inject, name, tool, progressionTool, advice, resolveEngine, MCP_TOOLS, mcpCall, resolveMcp };
